@@ -27,6 +27,12 @@ data:
                         {{- $podLabels | nindent 24 }}
           containers:
             - name: istio-proxy
+              # Istio's default startup budget is 30s; fetching and compiling
+              # Kuadrant's wasm-shim takes ~30s on kind, and a pod that misses it
+              # is killed and loops forever.
+              startupProbe:
+                periodSeconds: 1
+                failureThreshold: 120
               resources:
                 {{- toYaml .Values.envoyProxy.resources | nindent 16 }}
   # Istio's own Service stays internal; clients use service.yaml's stable name.

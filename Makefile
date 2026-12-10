@@ -937,7 +937,7 @@ lint-shellcheck: ## Validate shell scripts with shellcheck
 	fi
 .PHONY: validate-authorino
 validate-authorino: check-helm check-helmfile ## Validate the Kuadrant gateway templates (both gateways, e2e environments)
-	@EXTENSION=envoyfilter ./scripts/validate-gateway.sh
+	@EXTENSION=none ./scripts/validate-gateway.sh
 
 .PHONY: validate-network-policies
 validate-network-policies: check-helm ## Validate network-policies Helm chart rendering

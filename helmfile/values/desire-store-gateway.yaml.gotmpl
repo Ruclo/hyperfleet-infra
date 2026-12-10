@@ -112,28 +112,10 @@ traffic:
       - refused-stream
       - reset-before-request
   rateLimit:
-    # The before-auth layer (an EnvoyPatchPolicy, before ext_authz): its buckets
-    # also count the requests Authorino denies, so junk traffic cannot exhaust
-    # the authentication path. Only the source IP and the missing credential
-    # can key here; client headers are not a bucket key before authorization.
-    # Buckets are per Envoy replica.
-    beforeAuth:
-      - sourceIP: true
-        requests: 20
-      - missingHeader: authorization
-        requests: 1
-    # The after-auth layer (the BackendTrafficPolicy's own local limit): per
-    # caller class and per partition, from the headers the Desire Store
-    # AuthConfigs set: the fleet policy sets fleet-scoped, per-partition
-    # bindings set remote-applier. The numbers are provisional pending the
-    # design's load validation.
+    # One limit only (plain Kuadrant): a bucket per partition, shared by all
+    # gateway replicas through Limitador. No before-auth layer: Kuadrant always
+    # authenticates first, so denied traffic is not counted. Limitador's own 429.
     afterAuth:
-      - expression: auth.identity.hf_caller_class
-        value: remote-applier
-        requests: 2000
-      - expression: auth.identity.hf_caller_class
-        value: fleet-scoped
-        requests: 500
       - expression: "request.path.split('/')[6]"
         perValue: true
         requests: 50

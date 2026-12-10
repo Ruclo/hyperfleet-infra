@@ -12,7 +12,7 @@
 # not ported.
 set -euo pipefail
 
-EXTENSION="${EXTENSION:-envoyfilter}"   # envoyfilter | wasmplugin | none
+EXTENSION="${EXTENSION:-none}"   # envoyfilter | wasmplugin | none
 fail() { echo "ERROR: $*" >&2; exit 1; }
 command -v helmfile >/dev/null || fail "helmfile is required"
 command -v python3 >/dev/null || fail "python3 is required"

@@ -116,27 +116,15 @@ authorino:
         plain:
           selector: auth.identity.hf_system
       - name: x-hyperfleet-identity
-        # when-gated: machine callers have no email claim (avoids "<nil>").
-        when:
-          - selector: auth.identity.email
-            operator: neq
-            value: ""
+        # Always set (empty for machine callers): with no pre-auth strip, a header
+        # Authorino skips would keep the client's forged value.
         plain:
-          selector: auth.identity.email
+          expression: "'email' in auth.identity ? string(auth.identity.email) : ''"
       - name: {{ $cfg.required.header }}
-        # when-gated: machine callers are exempt from the required claim (see the
-        # extraAuthorization rule) and have no claim to put here (avoids "<nil>").
-        when:
-          - selector: auth.identity.{{ $cfg.required.claim }}
-            operator: neq
-            value: ""
+        # Always set (empty when the claim is absent): see x-hyperfleet-identity.
         plain:
-          selector: auth.identity.{{ $cfg.required.claim }}
+          expression: {{ printf "%s in auth.identity ? string(auth.identity[%s]) : ''" ($cfg.required.claim | toJson) ($cfg.required.claim | toJson) | quote }}
       - name: {{ $cfg.optional.header }}
-        # when-gated: omit the header when the claim is absent (avoids "<nil>").
-        when:
-          - selector: auth.identity.{{ $cfg.optional.claim }}
-            operator: neq
-            value: ""
+        # Always set (empty when the claim is absent): see x-hyperfleet-identity.
         plain:
-          selector: auth.identity.{{ $cfg.optional.claim }}
+          expression: {{ printf "%s in auth.identity ? string(auth.identity[%s]) : ''" ($cfg.optional.claim | toJson) ($cfg.optional.claim | toJson) | quote }}
