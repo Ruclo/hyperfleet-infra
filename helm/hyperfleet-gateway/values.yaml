@@ -214,3 +214,8 @@ authorino:
     #   plain:
     #     value: fleet-scoped
 
+# The gateway filter module (wasm/), served by wasm-server.yaml and loaded by
+# the WasmPlugin. make build-gateway-wasm builds the image and records sha256.
+wasm:
+  image: localhost/hyperfleet-gateway-wasm:local
+  sha256: ""

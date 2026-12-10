@@ -1,0 +1,38 @@
+{{- include "hyperfleet-gateway.validate" . }}
+{{- $rateLimit := .Values.traffic.rateLimit | default dict }}
+{{- $sourceIPRules := 0 }}
+{{- range ($rateLimit.beforeAuth | default list) }}{{ if .sourceIP }}{{ $sourceIPRules = add1 $sourceIPRules }}{{ end }}{{ end }}
+{{- if gt $sourceIPRules 1 }}
+{{- fail "traffic.rateLimit.beforeAuth accepts at most one sourceIP rule" }}
+{{- end }}
+# What Kuadrant cannot express, as our own wasm module (wasm/, served by
+# wasm-server.yaml) loaded through Istio's WasmPlugin API: Red Hat OSSM supports
+# the API, not the module. Istio puts WasmPlugins ahead of Kuadrant's wasm-shim
+# (inserted before the router), so this runs before authentication: it strips
+# client-supplied identity headers, applies the before-auth limit (counting the
+# requests Authorino later denies), and rewrites every gateway-generated 429.
+apiVersion: extensions.istio.io/v1alpha1
+kind: WasmPlugin
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "filter") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ include "hyperfleet-gateway.gatewayName" . }}
+  url: {{ printf "http://%s.%s.svc:8080/filter.wasm" (include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "wasm")) .Release.Namespace | quote }}
+  {{- with .Values.wasm.sha256 }}
+  sha256: {{ . | quote }}
+  {{- end }}
+  # AUTHN is the earliest phase: ahead of every other filter on the chain.
+  phase: AUTHN
+  failStrategy: FAIL_CLOSE
+  # No match block: mode SERVER silently excludes a gateway's traffic (the
+  # plugin is then never attached and reports no status). The plugin covers every
+  # listener, which only matters with an ACME HTTP-01 listener.
+  pluginConfig:
+    strip: {{ toJson .Values.headers.strip }}
+    beforeAuth: {{ toJson ($rateLimit.beforeAuth | default list) }}
+    rateLimitBody: {{ ternary true false (not (empty .Values.traffic.rateLimit)) }}

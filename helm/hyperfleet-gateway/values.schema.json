@@ -585,6 +585,20 @@
           }
         }
       ]
+    },
+    "wasm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^([a-f0-9]{64})?$"
+        }
+      }
     }
   }
 }

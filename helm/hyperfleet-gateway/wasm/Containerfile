@@ -1,0 +1,14 @@
+# The gateway filter module, built in a Go toolchain stage and served by busybox
+# httpd (helm/hyperfleet-gateway/templates/wasm-server.yaml).
+FROM registry.access.redhat.com/ubi9/go-toolset:latest AS build
+# Not /opt/app-root/src: the toolset keeps GOPATH (the module cache) there.
+USER 0
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
+RUN go test . && GOOS=wasip1 GOARCH=wasm go build -trimpath -buildmode=c-shared -ldflags="-s -w" -o filter.wasm .
+
+FROM docker.io/library/busybox:1.37
+COPY --from=build /build/filter.wasm /www/filter.wasm
+USER 65532

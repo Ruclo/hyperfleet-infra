@@ -30,3 +30,7 @@ authorino:
     - {{ . | trim | quote }}
     {{- end }}
   {{- end }}
+
+wasm:
+  image: {{ env "GATEWAY_WASM_IMAGE" | default "localhost/hyperfleet-gateway-wasm:local" | quote }}
+  sha256: {{ env "GATEWAY_WASM_SHA256" | quote }}

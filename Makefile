@@ -130,6 +130,10 @@ SAIL_OPERATOR_NAMESPACE        ?= sail-operator
 ISTIO_VERSION                  ?= v1.31.4
 ISTIO_NAMESPACE                ?= istio-system
 KUADRANT_OPERATOR_VERSION      ?= 1.6.1
+# The gateway wasm filter (variant B): image built and kind-loaded by
+# build-gateway-wasm, which records the module's sha256 for the WasmPlugin.
+GATEWAY_WASM_IMAGE             ?= localhost/hyperfleet-gateway-wasm:local
+GATEWAY_WASM_SHA256            ?= $(shell cat helm/hyperfleet-gateway/wasm/.sha256 2>/dev/null)
 # The Kuadrant operator refuses to start without the ServiceMonitor/PodMonitor
 # CRDs; installed only where no Prometheus Operator (kube-prometheus-stack) owns them.
 PROMETHEUS_OPERATOR_CRD_VERSION ?= v0.95.2
@@ -400,6 +404,21 @@ uninstall-kuadrant: check-kubectl ## Uninstall Kuadrant (Authorino, Limitador, o
 	-@kubectl get crd -o name | grep -E 'kuadrant\.io$$' | xargs -r kubectl delete
 	-@kubectl delete namespace $(KUADRANT_NAMESPACE) --ignore-not-found
 	@echo "OK: Kuadrant uninstalled"
+
+.PHONY: build-gateway-wasm
+build-gateway-wasm: check-kind ## Build the gateway wasm filter (helm/hyperfleet-gateway/wasm), load its image into kind and record its sha256
+	@echo "Building gateway wasm filter image $(GATEWAY_WASM_IMAGE)..."
+	@tool=$$(command -v podman || command -v docker); \
+	$$tool build -t $(GATEWAY_WASM_IMAGE) -f $(HELM_DIR)/hyperfleet-gateway/wasm/Containerfile $(HELM_DIR)/hyperfleet-gateway/wasm || exit 1; \
+	id=$$($$tool create $(GATEWAY_WASM_IMAGE)) || exit 1; \
+	$$tool cp $$id:/www/filter.wasm - | tar -xO | sha256sum | cut -d' ' -f1 > $(HELM_DIR)/hyperfleet-gateway/wasm/.sha256; \
+	$$tool rm $$id >/dev/null; \
+	if [ "$$(basename $$tool)" = podman ]; then \
+		$$tool save $(GATEWAY_WASM_IMAGE) | kind load image-archive /dev/stdin --name $(KIND_CLUSTER_NAME); \
+	else \
+		kind load docker-image $(GATEWAY_WASM_IMAGE) --name $(KIND_CLUSTER_NAME); \
+	fi
+	@echo "OK: gateway wasm filter sha256 $$(cat $(HELM_DIR)/hyperfleet-gateway/wasm/.sha256)"
 
 .PHONY: mint-human-token
 mint-human-token: ## Mint a test-only mock human JWT
@@ -937,7 +956,7 @@ lint-shellcheck: ## Validate shell scripts with shellcheck
 	fi
 .PHONY: validate-authorino
 validate-authorino: check-helm check-helmfile ## Validate the Kuadrant gateway templates (both gateways, e2e environments)
-	@EXTENSION=envoyfilter ./scripts/validate-gateway.sh
+	@EXTENSION=wasmplugin ./scripts/validate-gateway.sh
 
 .PHONY: validate-network-policies
 validate-network-policies: check-helm ## Validate network-policies Helm chart rendering
@@ -1135,7 +1154,7 @@ ci-cleanup: uninstall-desire-delivery destroy-terraform ## Ci cleanup: uninstall
 # Kind targets
 
 .PHONY: local-up-kind
-local-up-kind: create-kind-cluster install-kind-cilium kind-build-images install-priority-classes generate-rabbitmq-values maybe-install-grafana maybe-install-tracing install-hyperfleet health-check-desire-delivery ## Full local kind setup
+local-up-kind: create-kind-cluster install-kind-cilium kind-build-images build-gateway-wasm install-priority-classes generate-rabbitmq-values maybe-install-grafana maybe-install-tracing install-hyperfleet health-check-desire-delivery ## Full local kind setup
 
 .PHONY: local-down-kind
 local-down-kind: uninstall-hyperfleet uninstall-tracing uninstall-grafana delete-kind-cluster ## Tear down kind stack and delete cluster
