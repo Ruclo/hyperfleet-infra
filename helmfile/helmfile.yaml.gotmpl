@@ -254,6 +254,14 @@ releases:
 {{ end }}
     labels:
       component: gateway
+{{- if eq $oidcIssuerMode "mock" }}
+    # The cluster's Kuadrant Authorino must trust this namespace's mock issuer.
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: ../scripts/kuadrant-trust-mock-issuer.sh
+        args: [{{ $.Values.namespace | quote }}]
+{{- end }}
     values:
       - values/base-gateway.yaml.gotmpl
 {{- if hasKey . "values" }}

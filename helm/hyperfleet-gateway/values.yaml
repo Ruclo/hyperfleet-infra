@@ -1,5 +1,5 @@
-# Default values for hyperfleet-gateway. The Envoy Gateway controller is a
-# cluster prerequisite (`make install-envoy-gateway`); everything is named from
+# Default values for hyperfleet-gateway. Istio and Kuadrant are cluster
+# prerequisites (`make install-kuadrant`); everything is named from
 # the release, so a second gateway is a second release of this chart. Only what
 # differs between environments or gateways is a value; the rest is in the templates.
 
@@ -7,10 +7,10 @@ nameOverride: ""
 fullnameOverride: ""
 
 # -----------------------------------------------------------------------------
-# The gateway: Envoy Gateway resources
+# The gateway: Gateway API resources on Istio
 # -----------------------------------------------------------------------------
-# Cluster-scoped and shared; created by `make install-envoy-gateway`, not this chart.
-gatewayClassName: hyperfleet
+# Cluster-scoped and shared; istiod creates it, not this chart.
+gatewayClassName: istio
 
 gateway:
   listeners:
@@ -83,12 +83,12 @@ traffic:
   #   from client requests automatically: list them in headers.strip so
   #   they cannot be forged.
   # rateLimit:
-  #   beforeAuth:
+  #   beforeAuth:                                       # EnvoyFilter local rate limit
   #     - {sourceIP: true, requests: 20}                # a bucket per client IP
   #     - {missingHeader: authorization, requests: 1}    # absent or empty: one shared bucket
-  #   afterAuth:
-  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500}
-  #     - {header: x-hf-partition, perValue: true, requests: 50}  # a bucket per partition
+  #   afterAuth:                                        # RateLimitPolicy (Limitador, shared)
+  #     - {expression: auth.identity.hf_caller_class, value: remote-applier, requests: 500}
+  #     - {expression: "request.path.split('/')[6]", perValue: true, requests: 50}  # a bucket per partition
 
 monitoring:
   podMonitor:
@@ -113,7 +113,13 @@ certificateWaiter:
 # Authorino: the ext_authz service, its instance, and the policy it enforces
 # -----------------------------------------------------------------------------
 authorino:
-  # A second gateway in the same namespace needs a different instance name.
+  # The Kuadrant-managed Authorino (one per cluster): its namespace holds the
+  # generated AuthConfigs and the wristband signing Secrets, and its OIDC
+  # Service publishes the wristband JWKS.
+  namespace: kuadrant-system
+  oidcService: authorino-authorino-oidc
+  # Unused with Kuadrant (it runs the Authorino); kept so environment values
+  # written for the standalone Authorino still validate.
   name: authorino
   # The Makefile pins the operator CRD supporting this version's AuthConfig schema.
   image: quay.io/kuadrant/authorino:v0.28.0

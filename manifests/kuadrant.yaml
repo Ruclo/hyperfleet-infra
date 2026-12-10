@@ -1,0 +1,35 @@
+# The cluster's Kuadrant instance (RHCL upstream). Applied by make
+# install-kuadrant after the operator chart.
+#
+# The Authorino comes first: Kuadrant adopts an existing "authorino" and only
+# server-side-applies its TLS fields, so the rest stays ours.
+#   evaluatorCacheSize: the TokenReview cache entry ("ServiceAccount <JWT>" key and
+#     result) is larger than 1 KiB, and Authorino stores nothing bigger than
+#     1/1024 of the cache, so the 1 MiB default caches no machine token.
+#   oidcServer TLS: the wristband issuer/JWKS must be https for hyperfleet-api
+#     (certificate from manifests/kuadrant-pki.yaml).
+# The gRPC listener stays plaintext (Kuadrant's default): gateway -> Authorino
+# authorization calls are not TLS inside the cluster.
+apiVersion: operator.authorino.kuadrant.io/v1beta1
+kind: Authorino
+metadata:
+  name: authorino
+  namespace: __KUADRANT_NAMESPACE__
+spec:
+  clusterWide: true
+  evaluatorCacheSize: 8
+  listener:
+    tls:
+      enabled: false
+  oidcServer:
+    tls:
+      enabled: true
+      certSecretRef:
+        name: authorino-oidc-server-cert
+---
+apiVersion: kuadrant.io/v1beta1
+kind: Kuadrant
+metadata:
+  name: kuadrant
+  namespace: __KUADRANT_NAMESPACE__
+spec: {}

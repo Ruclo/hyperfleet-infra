@@ -157,19 +157,20 @@ so set the image tag explicitly when deploying a release.
 | `make uninstall-adapters` | Uninstall Adapters only |
 | `make uninstall-desire-delivery` | Uninstall the desire delivery stack only (Redis + the applier) |
 
-### Gateway (Envoy Gateway)
+### Gateway (Istio + Kuadrant, the RHCL upstream)
 
 | Target | Description |
 | -------- | ------------- |
-| `make install-envoy-gateway` | Install Envoy Gateway (cluster-wide): the pinned upstream manifest, checksum-verified and patched, plus the shared GatewayClass; a prerequisite of `install-hyperfleet` and `install-gateway` |
-| `make uninstall-envoy-gateway` | Uninstall Envoy Gateway, its GatewayClass and its namespace. This deletes the CRDs, and with them every Gateway, route and policy, so uninstall the gateway release first |
+| `make install-gateway-api-crds` | Install the pinned Gateway API CRDs (experimental channel) |
+| `make install-istio` | Install the Sail operator and an `Istio` control plane for the gateways (no sidecar injection) |
+| `make uninstall-istio` | Uninstall Istio and the Sail operator; uninstall the gateway releases first |
+| `make install-kuadrant` | Install the Kuadrant operator (Authorino, Limitador) and the `Kuadrant` CR; a prerequisite of `install-hyperfleet` and `install-gateway` |
+| `make uninstall-kuadrant` | Uninstall Kuadrant; uninstall the gateway releases first |
 
-### Gateway Authentication (Authorino)
+### Gateway Authentication (Kuadrant AuthPolicy)
 
 | Target | Description |
 | -------- | ------------- |
-| `make install-authorino-operator` | Install the pinned Kuadrant Authorino operator (cluster-wide; prerequisite for gateway ext_authz) |
-| `make uninstall-authorino-operator` | Uninstall the Authorino operator |
 | `make switch-tenant-model` | Switch the active tenant model (`TENANT_MODEL=onprem\|oracle`); re-applies the gateway AuthConfig and API together |
 | `make rotate-wristband-key` | Rotate the API gateway wristband signing key; `REVOKE=true` drops the old key without the overlap wait |
 | `make mint-human-token` | Mint a test-only JWT from the mock issuer |
@@ -178,9 +179,7 @@ so set the image tag explicitly when deploying a release.
 | `make check-gateway-e2e` | Run the full kind gateway identity, lifecycle, tenant-isolation, NetworkPolicy, and Desire Store suite (shard symmetry, cluster bindings, rate limiting) |
 | `make check-wristband-rotation` | Rotate and then revoke the wristband signing key while checking that requests keep working |
 
-`make install-hyperfleet` installs the Authorino operator automatically before
-deploying, so `install-authorino-operator` only needs to be run explicitly for a
-standalone/one-off install.
+`make install-hyperfleet` installs Istio and Kuadrant automatically before deploying.
 
 ### Terraform
 
@@ -413,7 +412,7 @@ ext_authz port) is written into the templates. `values.yaml` has these blocks:
 
 | Block | What it sets |
 | ----- | ------------ |
-| `gatewayClassName` | The shared GatewayClass the Gateway uses (default `hyperfleet`, created by `make install-envoy-gateway`) |
+| `gatewayClassName` | The GatewayClass the Gateway uses (default `istio`, created by istiod) |
 | `gateway` | The Gateway `listeners` (port, protocol, optional `hostname` and `tls`). Routes and authentication attach to every listener except one marked `authenticated: false`, such as the ACME solver listener |
 | `upstream` | The backend this gateway fronts, declared in full by every release (`host`, `port`, `podSelector`): all three are required with no default, so the chart assumes nothing about its upstream. `podSelector` is what the NetworkPolicy selects. `tls` (default `true`) turns off Envoy's TLS to the upstream for a backend that does not serve TLS: no upstream Certificate or BackendTLSPolicy renders. Optionally, the Secret with the upstream's serving certificate |
 | `envoyProxy` | Replicas, resources, log level, and the Service type and annotations |
@@ -639,9 +638,10 @@ it while another HyperFleet namespace is using gateway authentication.
 | `AUTHORINO_HOSTS` | unset | Add comma-separated external gateway hostnames if users access the gateway through them |
 | `AUTHORINO_LOG_LEVEL` | `info` | Increase only when diagnosing authentication problems |
 | `ENVOY_LOG_LEVEL` | `info` | Increase only when diagnosing gateway problems |
-| `ENVOY_GATEWAY_VERSION` | `v1.9.4` | Pinned Envoy Gateway release; update `ENVOY_GATEWAY_MANIFEST_SHA256` with it and recheck the patches and the RBAC file |
-| `ENVOY_GATEWAY_MANIFEST` | the release's `install.yaml` | Point at a mirror for disconnected installs |
-| `ENVOY_GATEWAY_MANIFEST_SHA256` | pinned | Checksum of the manifest; the install fails if it does not match |
+| `GATEWAY_API_VERSION` | `v1.6.1` | Gateway API CRD release (experimental channel); update `GATEWAY_API_MANIFEST_SHA256` with it |
+| `SAIL_OPERATOR_VERSION` | `1.31.4` | Sail operator chart (upstream of the OSSM 3 operator) |
+| `ISTIO_VERSION` | `v1.31.4` | Istio control plane version the `Istio` CR runs; recheck the EnvoyFilter order on a bump |
+| `KUADRANT_OPERATOR_VERSION` | `1.6.1` | Kuadrant operator chart (upstream of Red Hat Connectivity Link) |
 
 Internal gateway DNS names and `localhost` work without `AUTHORINO_HOSTS`. If
 requests through a LoadBalancer or custom DNS name are denied while local

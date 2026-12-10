@@ -21,6 +21,7 @@ automountServiceAccountToken: false
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
+  namespace: {{ $.Values.authorino.namespace }}
   name: {{ $name }}
   labels:
     {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
@@ -42,6 +43,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
+  namespace: {{ $.Values.authorino.namespace }}
   name: {{ $name }}
   labels:
     {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
@@ -103,6 +105,7 @@ spec:
             - /bin/bash
             - -ec
             - |
+              kubectl() { command kubectl --namespace {{ $.Values.authorino.namespace | quote }} "$@"; }
               signer={{ first $keys | quote }}
               key_algorithm={{ $.Values.authorino.policy.wristband.algorithm | default "RS256" | quote }}
               work_dir=/work
@@ -153,7 +156,7 @@ spec:
                   validate_existing_secret
                   # Adopts a key created before keys were labeled, or labeled with
                   # a value other than the release name.
-                  kubectl label secret "${secret_name}" hyperfleet.io/wristband-signing-key={{ $.Release.Name }} --overwrite >/dev/null
+                  kubectl label secret "${secret_name}" hyperfleet.io/wristband-signing-key={{ $.Release.Name }} hyperfleet.io/wristband-owner-namespace={{ $.Release.Namespace }} --overwrite >/dev/null
                   echo "OK: preserving valid wristband signing Secret ${secret_name}"
                   return
                 fi
@@ -181,7 +184,7 @@ spec:
 
                 # Labeled at creation, so a stop cannot leave a key the sweep never finds.
                 if kubectl create secret generic "${secret_name}" --from-file=key.pem="${key_file}" --dry-run=client -o yaml \
-                    | kubectl label --local -f - hyperfleet.io/wristband-signing-key={{ $.Release.Name }} -o yaml \
+                    | kubectl label --local -f - hyperfleet.io/wristband-signing-key={{ $.Release.Name }} hyperfleet.io/wristband-owner-namespace={{ $.Release.Namespace }} -o yaml \
                     | kubectl create -f -; then
                   validate_existing_secret
                   echo "OK: created wristband signing Secret ${secret_name}"

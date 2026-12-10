@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Register and unregister Desire Store clusters: one AuthConfig per partition,
+# Register and unregister Desire Store clusters: one HTTPRoute (the partition
+# hostname) plus one Kuadrant AuthPolicy attached to it per partition,
 # the stand-in for the operator's bindings (HYPERFLEET-1831) until
 # it lands. Deleting a partition's AuthConfig is revocation: requests on its
-# hostname are denied again within the accepted 60-second window.
+# hostname are denied again within the accepted 60-second window. (With Kuadrant
+# the wasm-shim selects the AuthConfig by topology path, not by request host, so
+# a hand-written host-matched AuthConfig would never be consulted.)
 #
 #   register <partition> --service-account system:serviceaccount:<ns>:<sa>
 #   unregister <partition> | unregister --all
@@ -27,6 +30,9 @@ set -euo pipefail
 NAMESPACE="${NAMESPACE:-}"
 HELMFILE_ENV="${HELMFILE_ENV:-}"
 FLEET_AUTHCONFIG=desire-store-policy
+DS_GATEWAY=desire-store-gateway
+DS_SERVICE=hyperfleet-desire-store
+DS_PORT=8000
 PARTITION_LABEL=hyperfleet.io/desire-store-partition
 TOKEN_AUDIENCE=hyperfleet-desire-store
 
@@ -87,12 +93,12 @@ validate_service_account() {
 # exist.
 read_fleet_wristband() {
     local fleet_json
-    fleet_json=$(kubectl get authconfig "$FLEET_AUTHCONFIG" --namespace "$NAMESPACE" -o json 2>/dev/null) \
+    fleet_json=$(kubectl get authpolicy "$FLEET_AUTHCONFIG" --namespace "$NAMESPACE" -o json 2>/dev/null) \
         || fail "could not read the fleet AuthConfig $FLEET_AUTHCONFIG; nothing was applied (is the Desire Store gateway deployed, and does this context have RBAC to read it?)"
-    wristband_issuer=$(jq -r '.spec.response.success.dynamicMetadata.wristband.wristband.issuer' <<<"$fleet_json")
-    wristband_duration=$(jq -r '.spec.response.success.dynamicMetadata.wristband.wristband.tokenDuration' <<<"$fleet_json")
-    wristband_keys=$(jq -c '[.spec.response.success.dynamicMetadata.wristband.wristband.signingKeyRefs // [] | .[] | {name, algorithm}]' <<<"$fleet_json")
-    wristband_audience=$(jq -r '.spec.response.success.dynamicMetadata.wristband.wristband.customClaims.aud.value' <<<"$fleet_json")
+    wristband_issuer=$(jq -r '.spec.rules.response.success.headers["x-wristband"].wristband.issuer' <<<"$fleet_json")
+    wristband_duration=$(jq -r '.spec.rules.response.success.headers["x-wristband"].wristband.tokenDuration' <<<"$fleet_json")
+    wristband_keys=$(jq -c '[.spec.rules.response.success.headers["x-wristband"].wristband.signingKeyRefs // [] | .[] | {name, algorithm}]' <<<"$fleet_json")
+    wristband_audience=$(jq -r '.spec.rules.response.success.headers["x-wristband"].wristband.customClaims.aud.value' <<<"$fleet_json")
     [[ "$wristband_issuer" != "null" && -n "$wristband_issuer" ]] || fail "the fleet AuthConfig $FLEET_AUTHCONFIG has no wristband issuer; is the Desire Store gateway deployed?"
     [[ "$wristband_keys" != "null" && "$wristband_keys" != "[]" ]] || fail "the fleet AuthConfig $FLEET_AUTHCONFIG lists no signing keys"
     # jq -r prints the literal null for a missing path; it must never reach a binding.
@@ -119,8 +125,8 @@ wristband_from_arguments() {
 render_binding() {
     local partition="$1" service_account="$2"
     cat <<EOF
-apiVersion: authorino.kuadrant.io/v1beta3
-kind: AuthConfig
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
   name: desire-store-${partition}
   namespace: ${NAMESPACE}
@@ -128,60 +134,105 @@ metadata:
     hyperfleet.io/desire-store: "true"
     ${PARTITION_LABEL}: "${partition}"
 spec:
-  hosts:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: ${DS_GATEWAY}
+      sectionName: http
+  hostnames:
     - ${partition}.desire-store
-  authentication:
-    "cluster-applier":
-      when:
-        - predicate: request.headers['authorization'].startsWith('ServiceAccount ')
-      kubernetesTokenReview:
-        audiences:
-          - ${TOKEN_AUDIENCE}
-      credentials:
-        authorizationHeader:
-          prefix: ServiceAccount
-  authorization:
-    "restrict-to-cluster":
-      patternMatching:
-        patterns:
-          - selector: auth.identity.user.username
-            operator: eq
-            value: ${service_account}
-    "restrict-to-partition":
-      patternMatching:
-        patterns:
-          # Marker-anchored: the path's partition segment must equal the
-          # binding's, so a registered cluster only reaches its own partition.
-          # Suffix segments may not start with . or %: a .. segment would
-          # traverse into another partition if the path is not normalized
-          # before authorization, and %2e is its encoded form.
-          - predicate: request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/${partition}(/[^.%/][^/]*)*/?$')
-  response:
-    success:
-      dynamicMetadata:
-        wristband:
-          wristband:
-            issuer: ${wristband_issuer}
-            tokenDuration: ${wristband_duration}
-            signingKeyRefs: ${wristband_keys}
-            customClaims:
-              aud:
-                value: ${wristband_audience}
-              sub:
-                selector: auth.identity.user.username
-              hf_identity:
-                selector: auth.identity.user.username
-              hf_caller_class:
-                value: remote-applier
-              hf_partition:
-                value: "${partition}"
-      headers:
-        x-hf-caller-class:
-          plain:
+  rules:
+    - name: idempotent
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: ${DS_SERVICE}
+          port: ${DS_PORT}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: ["authorization"]
+      timeouts:
+        request: 45s
+---
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: desire-store-${partition}
+  namespace: ${NAMESPACE}
+  labels:
+    hyperfleet.io/desire-store: "true"
+    ${PARTITION_LABEL}: "${partition}"
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: desire-store-${partition}
+  rules:
+    authentication:
+      "cluster-applier":
+        when:
+          - predicate: request.headers['authorization'].startsWith('ServiceAccount ')
+        kubernetesTokenReview:
+          audiences:
+            - ${TOKEN_AUDIENCE}
+        credentials:
+          authorizationHeader:
+            prefix: ServiceAccount
+        overrides:
+          hf_caller_class:
             value: remote-applier
-        x-hf-partition:
-          plain:
-            value: "${partition}"
+    authorization:
+      "restrict-to-cluster":
+        patternMatching:
+          patterns:
+            - selector: auth.identity.user.username
+              operator: eq
+              value: ${service_account}
+      "restrict-to-partition":
+        patternMatching:
+          patterns:
+            # Marker-anchored: the path's partition segment must equal the
+            # binding's, so a registered cluster only reaches its own partition.
+            # Suffix segments may not start with . or %: a .. segment would
+            # traverse into another partition if the path is not normalized
+            # before authorization, and %2e is its encoded form.
+            - predicate: request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/${partition}(/[^.%/][^/]*)*/?$')
+    response:
+      success:
+        # What the gateway's RateLimitPolicy keys on (auth.identity.*): the
+        # wasm-shim exposes only Authorino's dynamic metadata to it.
+        filters:
+          identity:
+            json:
+              properties:
+                hf_caller_class:
+                  value: remote-applier
+        headers:
+          x-wristband:
+            wristband:
+              issuer: ${wristband_issuer}
+              tokenDuration: ${wristband_duration}
+              signingKeyRefs: ${wristband_keys}
+              customClaims:
+                aud:
+                  value: ${wristband_audience}
+                sub:
+                  selector: auth.identity.user.username
+                hf_identity:
+                  selector: auth.identity.user.username
+                hf_caller_class:
+                  value: remote-applier
+                hf_partition:
+                  value: "${partition}"
+          x-hf-caller-class:
+            plain:
+              value: remote-applier
+          x-hf-partition:
+            plain:
+              value: "${partition}"
 EOF
 }
 
@@ -239,7 +290,7 @@ case "$command" in
             # Delete by label and report what the delete itself names, not an
             # earlier list: a binding registered in between is deleted too, and
             # a failure after partial progress must not claim all are registered.
-            deleted=$(kubectl delete authconfig --namespace "$NAMESPACE" -l "$PARTITION_LABEL" --wait=false -o name) \
+            deleted=$(kubectl delete authpolicy,httproute --namespace "$NAMESPACE" -l "$PARTITION_LABEL" --wait=false -o name) \
                 || fail "the bulk delete failed in $NAMESPACE; revocation may be partial, run '$0 list' to see which partitions remain"
             if [[ -z "$deleted" || "$deleted" == "No resources found"* ]]; then
                 echo "OK: no registered partitions"
@@ -253,23 +304,23 @@ case "$command" in
             [[ -n "${1:-}" ]] || usage
             partition="$1"
             validate_partition "$partition"
-            kubectl delete authconfig "desire-store-${partition}" --namespace "$NAMESPACE" --ignore-not-found --wait=false
+            kubectl delete authpolicy,httproute "desire-store-${partition}" --namespace "$NAMESPACE" --ignore-not-found --wait=false
             echo "OK: requested deletion of partition ${partition}. Authorino stops authorizing ${partition}.desire-store once it drops the AuthConfig (target: within 60s, no upper bound if the control plane is partitioned)."
         fi
         ;;
     list)
         require_namespace
-        listing=$(kubectl get authconfig --namespace "$NAMESPACE" -l "$PARTITION_LABEL" -o json) \
+        listing=$(kubectl get authpolicy --namespace "$NAMESPACE" -l "$PARTITION_LABEL" -o json) \
             || fail "could not list desire-store partitions in $NAMESPACE"
         if [[ "$(jq '.items | length' <<<"$listing")" == 0 ]]; then
             echo "(none)"
         else
-            jq -r '["PARTITION","HOST","SERVICE_ACCOUNT","READY"],
+            jq -r '["PARTITION","HOST","SERVICE_ACCOUNT","ENFORCED"],
                 (.items[] | [
                     .metadata.labels["hyperfleet.io/desire-store-partition"],
-                    (.spec.hosts[0] // ""),
-                    (.spec.authorization["restrict-to-cluster"].patternMatching.patterns[0].value // ""),
-                    ((.status.conditions // []) | map(select(.type == "Ready")) | .[0].status // "")
+                    (.metadata.labels["hyperfleet.io/desire-store-partition"] + ".desire-store"),
+                    (.spec.rules.authorization["restrict-to-cluster"].patternMatching.patterns[0].value // ""),
+                    ((.status.conditions // []) | map(select(.type == "Enforced")) | .[0].status // "")
                 ]) | @tsv' <<<"$listing" | column -t -s $'\t'
         fi
         ;;

@@ -97,10 +97,9 @@ Call with (dict "root" . "suffix" "upstream").
 {{- include "hyperfleet-gateway.fullname" . -}}
 {{- end }}
 
-{{/* Labels Envoy Gateway puts on the proxy pods of this release's Gateway. */}}
+{{/* Label Istio puts on the proxy pods of this release's Gateway. */}}
 {{- define "hyperfleet-gateway.proxyPodLabels" -}}
-gateway.envoyproxy.io/owning-gateway-name: {{ include "hyperfleet-gateway.gatewayName" . }}
-gateway.envoyproxy.io/owning-gateway-namespace: {{ .Release.Namespace }}
+gateway.networking.k8s.io/gateway-name: {{ include "hyperfleet-gateway.gatewayName" . }}
 {{- end }}
 
 {{/*
@@ -159,10 +158,26 @@ policy. A release whose AuthConfigs come from elsewhere sets authorino.policy: n
 {{- if .Values.authorino.policy -}}true{{- end -}}
 {{- end }}
 
-{{/* This is also the OIDC realm used by the API's Helmfile values. */}}
-{{- define "hyperfleet-gateway.wristbandIssuer" -}}
-{{- printf "https://%s-authorino-oidc.%s.svc:8083/%s/%s/wristband" (include "hyperfleet-gateway.authorinoName" .) .Release.Namespace .Release.Namespace (include "hyperfleet-gateway.authConfigName" .) -}}
+{{/*
+Name of the AuthConfig Kuadrant generates for one topology path: the sha256 of
+"gatewayclass|ns/gateway|ns/gateway#listener|ns/route|ns/route#rule"
+(kuadrant-operator AuthConfigNameForPath). Every rule of the route gets its own
+AuthConfig with the same wristband and keys, so the first authenticated listener's
+"idempotent" rule names the one whose OIDC endpoint the upstream reads.
+*/}}
+{{- define "hyperfleet-gateway.kuadrantAuthConfigName" -}}
+{{- $gw := include "hyperfleet-gateway.gatewayName" . -}}
+{{- $route := include "hyperfleet-gateway.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $listener := first (fromJsonArray (include "hyperfleet-gateway.authenticatedListeners" .)) -}}
+{{- printf "%s|%s/%s|%s/%s#%s|%s/%s|%s/%s#idempotent" .Values.gatewayClassName $ns $gw $ns $gw $listener $ns $route $ns $route | sha256sum -}}
 {{- end }}
+
+{{/* The wristband issuer: the Kuadrant Authorino's OIDC endpoint for this release's AuthConfig. */}}
+{{- define "hyperfleet-gateway.wristbandIssuer" -}}
+{{- printf "https://%s.%s.svc:8083/%s/%s/wristband" .Values.authorino.oidcService .Values.authorino.namespace .Values.authorino.namespace (include "hyperfleet-gateway.kuadrantAuthConfigName" .) -}}
+{{- end }}
+
 
 {{/*
 The wristband leaves in a header other than authorization: it carries the raw token and
@@ -200,8 +215,10 @@ AuthConfig already has, so a plain deploy keeps a rotated key. A fresh install
 {{- $wristband := (.Values.authorino.policy | default dict).wristband | default dict -}}
 {{- $keys := $wristband.signingKeys | default list -}}
 {{- if not $keys -}}
-{{- $live := lookup "authorino.kuadrant.io/v1beta3" "AuthConfig" .Release.Namespace (include "hyperfleet-gateway.authConfigName" .) -}}
-{{- range dig "spec" "response" "success" "dynamicMetadata" "wristband" "wristband" "signingKeyRefs" (list) $live -}}
+{{- $live := lookup "kuadrant.io/v1" "AuthPolicy" .Release.Namespace (include "hyperfleet-gateway.authConfigName" .) -}}
+{{- $refs := dig "spec" "rules" "response" "success" "filters" "wristband" "wristband" "signingKeyRefs" (list) $live -}}
+{{- if not $refs }}{{ $refs = dig "spec" "rules" "response" "success" "headers" .Values.authorino.wristbandHeader "wristband" "signingKeyRefs" (list) $live }}{{ end -}}
+{{- range $refs -}}
 {{- $keys = append $keys .name -}}
 {{- end -}}
 {{- end -}}
@@ -222,10 +239,27 @@ never sweeps the keys of another release in the same namespace.
 {{- $keep = include "hyperfleet-gateway.wristbandSigningKeys" . | fromJsonArray -}}
 {{- end -}}
 {{- $stale := list -}}
-{{- range (lookup "v1" "Secret" .Release.Namespace "").items -}}
-{{- if and (eq (get (.metadata.labels | default dict) "hyperfleet.io/wristband-signing-key") $.Release.Name) (not (has .metadata.name $keep)) -}}
+{{- range (lookup "v1" "Secret" $.Values.authorino.namespace "").items -}}
+{{- $l := .metadata.labels | default dict -}}
+{{- if and (eq (get $l "hyperfleet.io/wristband-signing-key") $.Release.Name) (eq (get $l "hyperfleet.io/wristband-owner-namespace") $.Release.Namespace) (not (has .metadata.name $keep)) -}}
 {{- $stale = append $stale .metadata.name -}}
 {{- end -}}
 {{- end -}}
 {{- toJson $stale -}}
+{{- end }}
+
+{{/*
+Authorino dynamic metadata "identity": the wasm-shim exposes Authorino's dynamic
+metadata (and only that) as auth.* to the RateLimitPolicy. Without it every
+auth.identity predicate errors, and Kuadrant's rate limit fails open (its
+ratelimit service is failureMode: allow) while the policy reports Enforced.
+*/}}
+{{- define "hyperfleet-gateway.identityFilter" -}}
+identity:
+  json:
+    properties:
+      hf_caller_class:
+        expression: "'hf_caller_class' in auth.identity ? string(auth.identity.hf_caller_class) : ''"
+      hf_system:
+        expression: "'hf_system' in auth.identity ? string(auth.identity.hf_system) : ''"
 {{- end }}

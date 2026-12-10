@@ -1,0 +1,24 @@
+# The gateway's stable Service: Istio names its generated one "<gateway>-istio",
+# but clients, the AuthConfig hosts and the API's CA reference use the release
+# name, as with Envoy Gateway.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hyperfleet-gateway.serviceName" . }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+  {{- with .Values.envoyProxy.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.envoyProxy.service.type }}
+  selector:
+    {{- include "hyperfleet-gateway.proxyPodLabels" . | nindent 4 }}
+  ports:
+    {{- range .Values.gateway.listeners }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .port }}
+      protocol: TCP
+    {{- end }}

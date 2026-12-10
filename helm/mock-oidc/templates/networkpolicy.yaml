@@ -19,6 +19,14 @@ spec:
             matchLabels:
               control-plane: controller-manager
               authorino-resource: authorino
+        # The cluster's Kuadrant-managed Authorino validates the mock tokens too.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.kuadrantNamespace }}
+          podSelector:
+            matchLabels:
+              control-plane: controller-manager
+              authorino-resource: authorino
         # hyperfleet-e2e mints human tokens through the API server's service
         # proxy. On GKE that proxy reaches pods through konnectivity-agent in
         # kube-system; on kind the API server connects from the node.

@@ -183,7 +183,10 @@
           }
         },
         "rateLimit": {
-          "type": ["object", "null"],
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": false,
           "properties": {
             "beforeAuth": {
@@ -196,19 +199,36 @@
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["sourceIP", "requests"],
+                    "required": [
+                      "sourceIP",
+                      "requests"
+                    ],
                     "properties": {
-                      "sourceIP": { "const": true },
-                      "requests": { "type": "integer", "minimum": 1 }
+                      "sourceIP": {
+                        "const": true
+                      },
+                      "requests": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
                     }
                   },
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["missingHeader", "requests"],
+                    "required": [
+                      "missingHeader",
+                      "requests"
+                    ],
                     "properties": {
-                      "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-                      "requests": { "type": "integer", "minimum": 1 }
+                      "missingHeader": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9-]+$"
+                      },
+                      "requests": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
                     }
                   }
                 ]
@@ -221,17 +241,28 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["requests", "header"],
+                "required": [
+                  "requests",
+                  "expression"
+                ],
                 "properties": {
-                  "requests": { "type": "integer", "minimum": 1 },
-                  "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-                  "value": { "type": "string", "minLength": 1 },
-                  "perValue": { "const": true }
-                },
-                "oneOf": [
-                  { "required": ["value"] },
-                  { "required": ["perValue"] }
-                ]
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expression": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "CEL over Kuadrant well-known attributes (auth.identity.*, request.*)"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "perValue": {
+                    "const": true
+                  }
+                }
               }
             }
           }
@@ -414,6 +445,13 @@
                     "minLength": 1
                   },
                   "uniqueItems": true
+                },
+                "overrides": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object"
+                  },
+                  "description": "Extra identity fields set on every machine caller (Authorino overrides), e.g. the caller class the rate limit keys on."
                 }
               },
               "required": [
@@ -424,9 +462,14 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["name"],
+                "required": [
+                  "name"
+                ],
                 "properties": {
-                  "name": { "type": "string", "minLength": 1 }
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
                 "additionalProperties": true
               }
@@ -445,7 +488,10 @@
                 },
                 "algorithm": {
                   "type": "string",
-                  "enum": ["RS256", "ES256"]
+                  "enum": [
+                    "RS256",
+                    "ES256"
+                  ]
                 },
                 "signingKeySecretName": {
                   "type": "string",
@@ -463,9 +509,14 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["name"],
+                    "required": [
+                      "name"
+                    ],
                     "properties": {
-                      "name": { "type": "string", "minLength": 1 }
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
                     "additionalProperties": true
                   }
@@ -479,14 +530,28 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["name"],
+                "required": [
+                  "name"
+                ],
                 "properties": {
-                  "name": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9-]+$"
+                  }
                 },
                 "additionalProperties": true
               }
             }
           }
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Namespace of the Kuadrant-managed Authorino: the generated AuthConfigs and the wristband signing Secrets live there."
+        },
+        "oidcService": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "allOf": [

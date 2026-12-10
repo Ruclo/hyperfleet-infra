@@ -119,3 +119,6 @@ config:
             aud:
               - "${audience}"
             compartment_id: "${compartment_id}"
+
+# Namespace of the cluster's Kuadrant Authorino, admitted to the issuer.
+kuadrantNamespace: kuadrant-system

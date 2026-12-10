@@ -1,0 +1,26 @@
+{{- if .Values.upstream.tls }}
+{{- $trust := include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "upstream-trust") }}
+# Envoy verifies the upstream's serving certificate against the internal CA and
+# checks its Service DNS name. Istio's BackendTLSPolicy only takes the CA from a
+# ConfigMap, and cert-manager writes it to a Secret, so this is an Istio
+# DestinationRule: credentialName reads ca.crt from a Secret in this namespace.
+# The Secret is a leaf certificate from the same CA (certificates.yaml), never the
+# CA's own Secret, whose tls.key Istio would otherwise push to the proxy as its
+# client key.
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "upstream") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  host: {{ printf "%s.%s.svc.cluster.local" .Values.upstream.host .Release.Namespace }}
+  exportTo: ["."]
+  trafficPolicy:
+    tls:
+      mode: SIMPLE
+      credentialName: {{ $trust }}
+      sni: {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
+      subjectAltNames:
+        - {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
+{{- end }}

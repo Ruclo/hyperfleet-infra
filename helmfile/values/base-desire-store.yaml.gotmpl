@@ -38,6 +38,9 @@ config:
     # in desire-store-gateway.yaml.gotmpl). Nothing fetches the JWKS until the
     # data plane mounts (HYPERFLEET-1671). The CA stays the system trust store,
     # not the gateway's internal CA.
-    issuer: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband" .Release.Namespace .Release.Namespace | quote }}
+    {{- $ns := .Release.Namespace }}
+    {{- $authConfig := printf "istio|%s/desire-store-gateway|%s/desire-store-gateway#http|%s/desire-store-gateway|%s/desire-store-gateway#idempotent" $ns $ns $ns $ns | sha256sum }}
+    {{- $issuer := printf "https://authorino-authorino-oidc.kuadrant-system.svc:8083/kuadrant-system/%s/wristband" $authConfig }}
+    issuer: {{ $issuer | quote }}
     audience: hyperfleet-desire-store
-    jwksUrl: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband/.well-known/openid-connect/certs" .Release.Namespace .Release.Namespace | quote }}
+    jwksUrl: {{ printf "%s/.well-known/openid-connect/certs" $issuer | quote }}

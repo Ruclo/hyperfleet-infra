@@ -1,0 +1,54 @@
+# Internal PKI for the cluster's Kuadrant Authorino, applied by make
+# install-kuadrant before the Authorino. hyperfleet-api only accepts an https
+# wristband issuer and JWKS URL, so the Authorino OIDC server needs a certificate
+# the upstreams can verify: a cluster CA (secret in the cert-manager namespace,
+# where a ClusterIssuer reads it) signs the OIDC server certificate, and every
+# gateway release issues itself a certificate from the same ClusterIssuer to get
+# the CA as ca.crt for its upstream to mount.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: hyperfleet-internal-ca-selfsigned
+  namespace: __CERT_MANAGER_NAMESPACE__
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hyperfleet-internal-ca
+  namespace: __CERT_MANAGER_NAMESPACE__
+spec:
+  isCA: true
+  commonName: HyperFleet Internal CA (Kuadrant)
+  secretName: hyperfleet-internal-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: hyperfleet-internal-ca-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: hyperfleet-internal-ca
+spec:
+  ca:
+    secretName: hyperfleet-internal-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: authorino-oidc-server-cert
+  namespace: __KUADRANT_NAMESPACE__
+spec:
+  secretName: authorino-oidc-server-cert
+  issuerRef:
+    kind: ClusterIssuer
+    name: hyperfleet-internal-ca
+  dnsNames:
+    - authorino-authorino-oidc
+    - authorino-authorino-oidc.__KUADRANT_NAMESPACE__.svc
+    - authorino-authorino-oidc.__KUADRANT_NAMESPACE__.svc.cluster.local

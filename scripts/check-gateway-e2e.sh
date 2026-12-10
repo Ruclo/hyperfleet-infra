@@ -261,11 +261,11 @@ expect_denied_at_gateway() {
     while (( SECONDS < deadline )); do
         # Envoy writes access log lines asynchronously, and a pod that cannot
         # serve logs yet is read again on the next poll.
-        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${gateway}" \
-            --container envoy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
+        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.networking.k8s.io/gateway-name=${gateway}" \
+            --container istio-proxy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
         if [[ -n "$entry" ]]; then
-            [[ "$entry" == *" UAEX "* && "$entry" == *'"-"' ]] \
-                || fail "gateway forwarded $path to the API instead of denying it at ext_authz"
+            [[ "$entry" != *" via_upstream "* && "$entry" == *'"-"' ]] \
+                || fail "gateway forwarded $path to the API instead of denying it"
             return
         fi
         sleep "$GATEWAY_E2E_POLL_INTERVAL"
@@ -574,8 +574,8 @@ expect_ds_forwarded() {
         || fail "$name was answered by the gateway, not the Desire Store data plane (body: $(response_body "$response" | head -c 80))"
     deadline=$((SECONDS + GATEWAY_E2E_TIMEOUT))
     while (( SECONDS < deadline )); do
-        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
-            --container envoy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
+        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.networking.k8s.io/gateway-name=${DS_GATEWAY_NAME}" \
+            --container istio-proxy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
         if [[ -n "$entry" ]]; then
             [[ "$entry" == *" via_upstream "* ]] \
                 || fail "the Desire Store gateway denied $path at ext_authz instead of forwarding it"
@@ -616,8 +616,8 @@ mint_sa_token() {
 # adapters this environment deploys. The CR is the source of truth.
 fleet_allow_listed_sa() {
     local pattern
-    pattern=$(kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" \
-        -o jsonpath='{.spec.authorization.restrict-system-subjects.patternMatching.patterns[0].value}') \
+    pattern=$(kubectl get authpolicy desire-store-policy --namespace "$NAMESPACE" \
+        -o jsonpath='{.spec.rules.authorization.restrict-system-subjects.patternMatching.patterns[0].value}') \
         || return 1
     # The value is ^system:serviceaccount:<ns>:(sa-a|sa-b|...)$: strip the
     # anchors and the group parens and take the first alternative.
@@ -630,11 +630,11 @@ run_desire_store() {
     kubectl wait --for=condition=Programmed "gateway/${DS_GATEWAY_NAME}" --namespace "$NAMESPACE" \
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
-        -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
+        -l "gateway.networking.k8s.io/gateway-name=${DS_GATEWAY_NAME}" \
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     kubectl wait --for=condition=Available "deployment/${DS_API_SERVICE}" --namespace "$NAMESPACE" \
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
-    kubectl wait --for=condition=Ready authconfig/desire-store-policy \
+    kubectl wait --for=condition=Enforced authpolicy/desire-store-policy \
         --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
 
     # A ServiceAccount this run creates, so it is never on the fleet allow-list.
@@ -691,7 +691,7 @@ run_desire_store() {
     NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
         register "$partition" --service-account "$ds_sa" >/dev/null \
         || fail "registering partition $partition failed"
-    kubectl wait --for=condition=Ready "authconfig/desire-store-${partition}" \
+    kubectl wait --for=condition=Enforced "authpolicy/desire-store-${partition}" \
         --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     expect_ds_forwarded binding-own-partition ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
     DS_EXPECTED=403 expect_ds_denied binding-other-service-account ServiceAccount "$nonallowlisted_token" "${partition}.desire-store" "$partition"
@@ -761,7 +761,7 @@ printf "LIMITED:%s RETRY_AFTER:%s PROBLEM_BODIES:%s\n" "$limited" "$retry_after"
     check "partition cleanup never touches the fleet AuthConfig"
     NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
         unregister "$partition" >/dev/null || fail "unregistering partition $partition again failed"
-    kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" >/dev/null 2>&1 \
+    kubectl get authpolicy desire-store-policy --namespace "$NAMESPACE" >/dev/null 2>&1 \
         || fail "unregistering partition $partition deleted the fleet AuthConfig"
     pass
 
@@ -794,11 +794,11 @@ run_machine_token_cache() {
     local ttl replicas service_account secret token response status stored revoked sent
     check "a revoked machine token is served from the TokenReview cache, then rejected within one cache ttl" \
         "Rejected at once means the TokenReview result was not cached. Check evaluatorCacheSize on the Authorino CR. At debug level, Authorino logs 'unable to store data in the cache'."
-    ttl=$(kubectl get authconfig hyperfleet-tenant-policy --namespace "$NAMESPACE" -o json \
-        | jq -er '.spec.authentication["hyperfleet-components"].cache.ttl | select(type == "number" and . > 0)') \
+    ttl=$(kubectl get authpolicy hyperfleet-tenant-policy --namespace "$NAMESPACE" -o json \
+        | jq -er '.spec.rules.authentication["hyperfleet-components"].cache.ttl | select(type == "number" and . > 0)') \
         || fail "the live AuthConfig has no positive TokenReview cache ttl"
     # Count the ready Authorino pods behind the Service the suite already reads.
-    replicas=$(kubectl get endpoints authorino-authorino-oidc --namespace "$NAMESPACE" -o json \
+    replicas=$(kubectl get endpoints authorino-authorino-oidc --namespace "${KUADRANT_NAMESPACE:-kuadrant-system}" -o json \
         | jq '[.subsets[]?.addresses[]?] | length') \
         || fail "could not read the Authorino endpoints"
     [[ "$replicas" == "1" ]] \
@@ -923,7 +923,7 @@ ds_key_state() {
 ds_release_state() {
     helm list --namespace "$NAMESPACE" -f "^${DS_GATEWAY_NAME}\$" -o json \
         | jq -er '.[0] // empty | "\(.revision) \(.updated)"' || return 1
-    kubectl get pods --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
+    kubectl get pods --namespace "$NAMESPACE" -l "gateway.networking.k8s.io/gateway-name=${DS_GATEWAY_NAME}" \
         -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort || return 1
     kubectl get pods --namespace "$NAMESPACE" -l authorino-resource=authorino-ds \
         -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort || return 1
@@ -1009,12 +1009,12 @@ check "HyperFleet stack is deployed and ready" \
 kubectl wait --for=condition=Programmed "gateway/${GATEWAY_NAME}" --namespace "$NAMESPACE" \
     --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
 kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
-    -l "gateway.envoyproxy.io/owning-gateway-name=${GATEWAY_NAME}" \
+    -l "gateway.networking.k8s.io/gateway-name=${GATEWAY_NAME}" \
     --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
 kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
     -l 'app.kubernetes.io/name in (mock-oidc,hyperfleet-api,hyperfleet-sentinel,hyperfleet-adapter)' \
     --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
-kubectl wait --for=condition=Ready authconfig/hyperfleet-tenant-policy \
+kubectl wait --for=condition=Enforced authpolicy/hyperfleet-tenant-policy \
     --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
 pass
 case "$PHASE" in

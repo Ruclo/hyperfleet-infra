@@ -1,0 +1,18 @@
+# The CA that signs the Kuadrant Authorino OIDC server (the ClusterIssuer from
+# manifests/kuadrant-pki.yaml), delivered into this namespace: cert-manager puts
+# the issuing CA into every Secret it writes as ca.crt, and the upstream mounts
+# that file to verify the wristband JWKS endpoint.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "kuadrant-trust") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "kuadrant-trust") }}
+  issuerRef:
+    kind: ClusterIssuer
+    name: hyperfleet-internal-ca
+  commonName: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "kuadrant-trust") }}
+  dnsNames:
+    - {{ printf "%s.%s.svc" (include "hyperfleet-gateway.serviceName" .) .Release.Namespace }}

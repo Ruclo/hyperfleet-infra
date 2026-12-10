@@ -29,6 +29,7 @@ automountServiceAccountToken: false
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
+  namespace: {{ $.Values.authorino.namespace }}
   name: {{ $job.name }}
   labels:
     {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
@@ -45,6 +46,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
+  namespace: {{ $.Values.authorino.namespace }}
   name: {{ $job.name }}
   labels:
     {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
@@ -106,6 +108,7 @@ spec:
             - /bin/bash
             - -ec
             - |
+              kubectl() { command kubectl --namespace {{ $.Values.authorino.namespace | quote }} "$@"; }
               kubectl delete secret{{ range $job.keys }} {{ . | quote }}{{ end }} --ignore-not-found=true
           resources:
             requests:

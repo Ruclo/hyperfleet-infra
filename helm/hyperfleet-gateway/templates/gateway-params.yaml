@@ -1,0 +1,38 @@
+{{- $podLabels := include "hyperfleet-gateway.proxyPodLabels" . }}
+# Istio's per-Gateway deployment parameters: strategic-merge patches on the
+# Deployment, Service and PodDisruptionBudget it generates for the Gateway.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "istio-params") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+data:
+  deployment: |
+    spec:
+      replicas: {{ .Values.envoyProxy.replicas }}
+      template:
+        metadata:
+          annotations:
+            sidecar.istio.io/logLevel: {{ .Values.envoyProxy.logLevel }}
+        spec:
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        {{- $podLabels | nindent 24 }}
+          containers:
+            - name: istio-proxy
+              resources:
+                {{- toYaml .Values.envoyProxy.resources | nindent 16 }}
+  # Istio's own Service stays internal; clients use service.yaml's stable name.
+  service: |
+    spec:
+      type: ClusterIP
+  podDisruptionBudget: |
+    spec:
+      maxUnavailable: 1

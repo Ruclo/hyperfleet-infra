@@ -9,8 +9,8 @@
 {{- fail "gateway.listeners needs at least one listener that is not marked authenticated: false" }}
 {{- end }}
 {{- include "hyperfleet-gateway.validate" . }}
-# One Gateway is one Envoy fleet. Envoy Gateway turns it into the proxy
-# Deployment and Service described by the EnvoyProxy below.
+# One Gateway is one Envoy fleet. Istio deploys it in this namespace from the
+# parameters ConfigMap (gateway-params.yaml); the stable Service is service.yaml.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -21,9 +21,9 @@ spec:
   gatewayClassName: {{ .Values.gatewayClassName }}
   infrastructure:
     parametersRef:
-      group: gateway.envoyproxy.io
-      kind: EnvoyProxy
-      name: {{ include "hyperfleet-gateway.gatewayName" . }}
+      group: ""
+      kind: ConfigMap
+      name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "istio-params") }}
   listeners:
     {{- range .Values.gateway.listeners }}
     - name: {{ .name }}

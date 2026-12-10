@@ -6,8 +6,11 @@ replicaCount: 2
 {{ $tracing := eq (env "TRACING_ENABLED" | default "false") "true" }}
 {{ $tenantIsolationEnabled := eq (env "TENANT_ISOLATION_ENABLED" | default "false") "true" }}
 {{ $tenantModel := env "TENANT_MODEL" | default "onprem" }}
-{{/* "authorino" (the Authorino instance) and "hyperfleet-tenant-policy" (the AuthConfig) are the gateway chart's defaults (authorino.name, authorino.authConfigName). */}}
-{{ $wristbandIssuer := printf "https://authorino-authorino-oidc.%s.svc:8083/%s/hyperfleet-tenant-policy/wristband" .Release.Namespace .Release.Namespace }}
+{{/* The Kuadrant Authorino's OIDC endpoint for the AuthConfig Kuadrant generates for the API gateway's
+     "idempotent" rule: sha256 of its topology path (the gateway chart's kuadrantAuthConfigName helper). */}}
+{{ $ns := .Release.Namespace }}
+{{ $authConfig := printf "istio|%s/hyperfleet-gateway|%s/hyperfleet-gateway#http|%s/hyperfleet-gateway|%s/hyperfleet-gateway#idempotent" $ns $ns $ns $ns | sha256sum }}
+{{ $wristbandIssuer := printf "https://authorino-authorino-oidc.kuadrant-system.svc:8083/kuadrant-system/%s/wristband" $authConfig }}
 {{ $wristbandJWKS := printf "%s/.well-known/openid-connect/certs" $wristbandIssuer }}
 {{ if or $obs $tracing }}
 monitoring:
@@ -53,12 +56,22 @@ extraVolumes:
       items:
         - key: ca.crt
           path: ca.crt
+  # The CA of the Kuadrant Authorino OIDC server (the wristband JWKS endpoint).
+  - name: kuadrant-ca
+    secret:
+      secretName: hyperfleet-gateway-kuadrant-trust
+      items:
+        - key: ca.crt
+          path: ca.crt
 extraVolumeMounts:
   - name: api-tls
     mountPath: /etc/hyperfleet/tls
     readOnly: true
   - name: gateway-ca
     mountPath: /etc/hyperfleet/gateway-ca
+    readOnly: true
+  - name: kuadrant-ca
+    mountPath: /etc/hyperfleet/kuadrant-ca
     readOnly: true
 
 {{/* Match deployed adapters by plural for production and fixture entities alike.
@@ -125,6 +138,6 @@ config:
         # wristband, so raw human and ServiceAccount JWTs are not accepted here.
         - issuer_url: {{ $wristbandIssuer | quote }}
           jwk_cert_url: {{ $wristbandJWKS | quote }}
-          jwk_cert_ca_file: /etc/hyperfleet/gateway-ca/ca.crt
+          jwk_cert_ca_file: /etc/hyperfleet/kuadrant-ca/ca.crt
           audience: {{ .Values.apiAudience | quote }}
           identity_claim: sub

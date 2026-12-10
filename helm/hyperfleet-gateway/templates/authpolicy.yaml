@@ -1,0 +1,170 @@
+{{- if include "hyperfleet-gateway.authConfigEnabled" . }}
+{{- include "hyperfleet-gateway.validate" . }}
+{{- $policy := .Values.authorino.policy }}
+{{- $allowedServiceAccountsPattern := list }}
+{{- range $policy.machineIdentity.allowedServiceAccounts }}
+{{- $allowedServiceAccountsPattern = append $allowedServiceAccountsPattern (regexQuoteMeta .) }}
+{{- end }}
+{{- $providerNames := dict }}
+{{- $providerIssuers := dict }}
+{{- range $policy.identityProviders }}
+{{- if or (not .name) (eq .name "hyperfleet-components") }}
+{{- fail "Identity providers need a unique name other than hyperfleet-components" }}
+{{- end }}
+{{- if hasKey $providerNames .name }}
+{{- fail (printf "Duplicate identity provider name %q" .name) }}
+{{- end }}
+{{- $_ := set $providerNames .name true }}
+{{- if hasKey $providerIssuers .issuerUrl }}
+{{- fail (printf "Duplicate identity provider issuerUrl %q" .issuerUrl) }}
+{{- end }}
+{{- $_ = set $providerIssuers .issuerUrl true }}
+{{- end }}
+{{- range $i, $listener := fromJsonArray (include "hyperfleet-gateway.authenticatedListeners" .) }}
+---
+# The gateway's auth policy: Kuadrant turns it into one Authorino AuthConfig per
+# route rule (in the Kuadrant namespace) and wires the gateway's wasm-shim to it.
+# Attached to the listener, so a route added there without a policy of its own is
+# still authenticated; a route's own AuthPolicy (a Desire Store partition binding)
+# replaces it for that route.
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: {{ if eq $i 0 }}{{ include "hyperfleet-gateway.authConfigName" $ }}{{ else }}{{ printf "%s-%s" (include "hyperfleet-gateway.authConfigName" $) $listener }}{{ end }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ include "hyperfleet-gateway.gatewayName" $ }}
+    sectionName: {{ $listener }}
+  rules:
+    authentication:
+      # The authorization scheme selects exactly one authentication method. This
+      # avoids both a TokenReview on every human request and issuer collisions
+      # between Kubernetes ServiceAccount tokens and human JWTs.
+      "hyperfleet-components":
+        when:
+          - predicate: request.headers['authorization'].startsWith('ServiceAccount ')
+        kubernetesTokenReview:
+          audiences:
+            - {{ $policy.machineIdentity.audience | quote }}
+        # Cache each successful TokenReview per Authorization header. The TTL is
+        # how long the gateway can accept a revoked token; the entry fits only with
+        # the Authorino evaluatorCacheSize set in manifests/kuadrant.yaml.
+        cache:
+          key:
+            selector: request.headers.authorization
+          ttl: 30
+        credentials:
+          authorizationHeader:
+            prefix: ServiceAccount
+        overrides:
+          hf_system:
+            value: "true"
+          {{- range $k, $v := $policy.machineIdentity.overrides }}
+          {{ $k | quote }}:
+            {{- toYaml $v | nindent 12 }}
+          {{- end }}
+      {{- range $policy.identityProviders }}
+      {{ .name | quote }}:
+        when:
+          - predicate: request.headers['authorization'].startsWith('Bearer ')
+        jwt:
+          issuerUrl: {{ .issuerUrl | quote }}
+          issuer: {{ .issuerUrl | quote }}
+          audiences:
+            - {{ .audience | quote }}
+        credentials:
+          authorizationHeader:
+            prefix: Bearer
+        overrides:
+          hf_system:
+            value: "false"
+          hf_identity:
+            expression: {{ printf "auth.identity[%s]" (default "sub" .identityClaim | toJson) | quote }}
+      {{- end }}
+    authorization:
+      require-identity:
+        when:
+          - selector: auth.identity.hf_system
+            operator: neq
+            value: "true"
+        patternMatching:
+          patterns:
+            - selector: auth.identity.hf_identity
+              operator: neq
+              value: ""
+      {{- range $policy.identityProviders }}
+      {{- if .identityClaimPattern }}
+      {{ printf "%s-identity" .name | quote }}:
+        when:
+          - selector: auth.identity.iss
+            operator: eq
+            value: {{ .issuerUrl | quote }}
+        patternMatching:
+          patterns:
+            - selector: auth.identity.hf_identity
+              operator: matches
+              value: {{ .identityClaimPattern | quote }}
+      {{- end }}
+      {{- end }}
+      # Machine callers only: the exact SAs listed in
+      # authorino.policy.machineIdentity.allowedServiceAccounts, in this namespace.
+      "restrict-system-subjects":
+        when:
+          - selector: auth.identity.hf_system
+            operator: eq
+            value: "true"
+        patternMatching:
+          patterns:
+            - selector: auth.identity.user.username
+              operator: matches
+              value: {{ printf "^system:serviceaccount:%s:(%s)$" $.Release.Namespace ($allowedServiceAccountsPattern | join "|") | quote }}
+      {{- range $policy.extraAuthorization }}
+      {{ .name | quote }}:
+        {{- toYaml (omit . "name") | nindent 8 }}
+      {{- end }}
+    response:
+      success:
+        {{- $wristband := dict "issuer" (include "hyperfleet-gateway.wristbandIssuer" $) "tokenDuration" $policy.wristband.tokenDuration }}
+        {{- $keys := list }}
+        {{- range include "hyperfleet-gateway.wristbandSigningKeys" $ | fromJsonArray }}
+        {{- $keys = append $keys (dict "name" . "algorithm" ($policy.wristband.algorithm | default "RS256")) }}
+        {{- end }}
+        {{- $_ := set $wristband "signingKeyRefs" $keys }}
+        {{- $claims := dict "aud" (dict "value" $policy.wristband.audience) }}
+        {{- range $policy.wristband.claims }}{{ $_ := set $claims .name (omit . "name") }}{{ end }}
+        {{- $_ = set $wristband "customClaims" $claims }}
+        {{- if eq $.Values.authorino.wristbandHeader "authorization" }}
+        # The wristband is built first (priority 0) and only kept in the auth
+        # data; the authorization header (priority 1) wraps it as a Bearer token,
+        # replacing the caller's credential. Authorino exposes earlier response
+        # items to later ones as auth.response.<name>.
+        filters:
+          {{- include "hyperfleet-gateway.identityFilter" $ | nindent 10 }}
+          wristband:
+            priority: 0
+            wristband:
+              {{- toYaml $wristband | nindent 14 }}
+        headers:
+          authorization:
+            priority: 1
+            plain:
+              expression: "'Bearer ' + auth.response.wristband"
+        {{- else }}
+        filters:
+          {{- include "hyperfleet-gateway.identityFilter" $ | nindent 10 }}
+        headers:
+          # The raw wristband; the route removes the caller's authorization.
+          {{ $.Values.authorino.wristbandHeader | quote }}:
+            wristband:
+              {{- toYaml $wristband | nindent 14 }}
+        {{- end }}
+          {{- range $policy.responseHeaders }}
+          {{ .name | quote }}:
+            {{- toYaml (omit . "name") | nindent 12 }}
+          {{- end }}
+{{- end }}
+{{- end }}

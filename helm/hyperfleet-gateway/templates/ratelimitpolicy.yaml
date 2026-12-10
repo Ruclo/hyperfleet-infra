@@ -1,0 +1,38 @@
+{{- $rateLimit := .Values.traffic.rateLimit }}
+{{- if and $rateLimit $rateLimit.afterAuth }}
+{{- range $i, $listener := fromJsonArray (include "hyperfleet-gateway.authenticatedListeners" .) }}
+---
+# The after-auth rate limit: Kuadrant evaluates it in the gateway's wasm-shim
+# after the AuthPolicy and counts in Limitador, so every bucket is shared by all
+# Envoy replicas (Envoy Gateway's local limit was per replica). Each rule keys on
+# a CEL expression over the authenticated identity or the request, so nothing a
+# client sends can choose its bucket.
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" $ "suffix" (printf "ratelimit-%s" $listener)) }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ include "hyperfleet-gateway.gatewayName" $ }}
+    sectionName: {{ $listener }}
+  limits:
+    {{- range $j, $rule := $rateLimit.afterAuth }}
+    {{ printf "rule-%d" $j | quote }}:
+      rates:
+        - limit: {{ $rule.requests }}
+          window: 1s
+      {{- if $rule.perValue }}
+      # A bucket per distinct value.
+      counters:
+        - expression: {{ $rule.expression | quote }}
+      {{- else }}
+      when:
+        - predicate: {{ printf "%s == %s" $rule.expression ($rule.value | toJson) | quote }}
+      {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

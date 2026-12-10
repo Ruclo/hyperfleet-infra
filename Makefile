@@ -113,36 +113,27 @@ MACHINE_TOKEN_AUDIENCE ?= hyperfleet-api
 # The Kubernetes API server requires TokenRequest durations of at least 10m.
 MACHINE_TOKEN_DURATION ?= 10m
 
-# Authorino operator (Kuadrant). Cluster-singleton prerequisite for the gateway
-# ext_authz auth boundary; installs the AuthConfig / Authorino CRDs. Pinned by commit (not the mutable version tag) and
-# checksum-verified before being applied. Bumping AUTHORINO_OPERATOR_VERSION
-# requires updating COMMIT and SHA256 together.
-AUTHORINO_OPERATOR_VERSION        ?= v0.27.0
-AUTHORINO_OPERATOR_COMMIT         ?= 9965ff8cafce14f98b99ebc3756bc4c37841fa4a
-AUTHORINO_OPERATOR_NAMESPACE      ?= authorino-operator
-AUTHORINO_OPERATOR_MANIFEST       ?= https://raw.githubusercontent.com/Kuadrant/authorino-operator/$(AUTHORINO_OPERATOR_COMMIT)/config/deploy/manifests.yaml
-AUTHORINO_OPERATOR_MANIFEST_SHA256 ?= baa4b6d8cac1a84ec48c3c9ec7661eb250c667e9eff63b8abcb6945a4663ec99
-
 CERT_MANAGER_VERSION         ?= v1.21.2
 CERT_MANAGER_NAMESPACE       ?= cert-manager
 CERT_MANAGER_MANIFEST        ?= https://github.com/cert-manager/cert-manager/releases/download/$(CERT_MANAGER_VERSION)/cert-manager.yaml
 CERT_MANAGER_MANIFEST_SHA256 ?= e03b668ec8675214af6b0a671699d088f2601fa3878e0dbe1b41d3feafd1879f
 
-# Envoy Gateway (control plane + Gateway API CRDs): cluster-singleton prerequisite
-# of the gateway chart (ADR-0036), installed like cert-manager and the Authorino
-# operator — pinned upstream install.yaml, checksum-verified, applied with kubectl,
-# so there is no Helm release to lock. The manifest is patched
-# (scripts/patch-envoy-gateway.sh) so each Gateway's Envoy runs in the Gateway's own
-# namespace and Lua EnvoyExtensionPolicies work (without Lua the wristband hand-off
-# is rejected and every request gets a 500); the cluster-wide RBAC that mode needs
-# is manifests/envoy-gateway-rbac.yaml, the shared GatewayClass is
-# manifests/envoy-gateway-gatewayclass.yaml, and the controller namespace
-# (envoy-gateway-system) is fixed by both files. On a version bump: update the
-# checksum, check the patches still apply, and check the RBAC still matches (see
-# AGENTS.md).
-ENVOY_GATEWAY_VERSION         ?= v1.9.4
-ENVOY_GATEWAY_MANIFEST        ?= https://github.com/envoyproxy/gateway/releases/download/$(ENVOY_GATEWAY_VERSION)/install.yaml
-ENVOY_GATEWAY_MANIFEST_SHA256 ?= 0581247f7c182db57365b1585f84f4b370c06db0088cf612e41e96788452051d
+# Gateway stack (RHCL evaluation): Gateway API CRDs, Istio through the Sail
+# operator (the upstream of the OSSM 3 operator), and the Kuadrant operator (the
+# upstream of Red Hat Connectivity Link), which installs Authorino and Limitador.
+# All cluster singletons, like cert-manager.
+GATEWAY_API_VERSION            ?= v1.6.1
+GATEWAY_API_MANIFEST           ?= https://github.com/kubernetes-sigs/gateway-api/releases/download/$(GATEWAY_API_VERSION)/experimental-install.yaml
+GATEWAY_API_MANIFEST_SHA256    ?= d7fa77650e4ef28fca0411536fcb5e237deb4d50301cfded3be49d9a1b7bbd02
+SAIL_OPERATOR_VERSION          ?= 1.31.4
+SAIL_OPERATOR_NAMESPACE        ?= sail-operator
+ISTIO_VERSION                  ?= v1.31.4
+ISTIO_NAMESPACE                ?= istio-system
+KUADRANT_OPERATOR_VERSION      ?= 1.6.1
+# The Kuadrant operator refuses to start without the ServiceMonitor/PodMonitor
+# CRDs; installed only where no Prometheus Operator (kube-prometheus-stack) owns them.
+PROMETHEUS_OPERATOR_CRD_VERSION ?= v0.95.2
+KUADRANT_NAMESPACE             ?= kuadrant-system
 
 LIFECYCLE_DIR        ?= functions/lifecycle-enforcer
 OCI_SWEEP_DIR        ?= functions/oci-ci-sweep
@@ -336,66 +327,79 @@ uninstall-cert-manager: check-kubectl ## Uninstall cert-manager explicitly (clus
 	rc=$$?; rm -f "$$tmp"; exit $$rc
 	@echo "OK: cert-manager uninstalled"
 
-.PHONY: install-envoy-gateway
-install-envoy-gateway: check-kubectl ## Install Envoy Gateway (pinned, patched, cluster-wide) and the shared GatewayClass - prerequisite for the gateway chart
-	@echo "Installing Envoy Gateway $$ENVOY_GATEWAY_VERSION..."
-	@kubectl apply -f "$$MANIFESTS_DIR/envoy-gateway-rbac.yaml"
+.PHONY: install-gateway-api-crds
+install-gateway-api-crds: check-kubectl ## Install the pinned Gateway API CRDs (experimental channel: HTTPRoute retry, BackendTLSPolicy)
+	@echo "Installing Gateway API $(GATEWAY_API_VERSION) CRDs..."
 	@tmp=$$(mktemp) && \
-	$(call fetch_manifest,$$ENVOY_GATEWAY_MANIFEST,Envoy Gateway manifest); \
+	$(call fetch_manifest,$(GATEWAY_API_MANIFEST),Gateway API manifest); \
 	actual=$$( (command -v sha256sum >/dev/null 2>&1 && sha256sum "$$tmp" || shasum -a 256 "$$tmp") | cut -d' ' -f1 ); \
-	if [ "$$actual" != "$$ENVOY_GATEWAY_MANIFEST_SHA256" ]; then \
-		echo "ERROR: Envoy Gateway manifest checksum mismatch (expected $$ENVOY_GATEWAY_MANIFEST_SHA256, got $$actual)"; rm -f "$$tmp"; exit 1; \
+	if [ "$$actual" != "$(GATEWAY_API_MANIFEST_SHA256)" ]; then \
+		echo "ERROR: Gateway API manifest checksum mismatch (expected $(GATEWAY_API_MANIFEST_SHA256), got $$actual)"; rm -f "$$tmp"; exit 1; \
 	fi; \
-	./scripts/patch-envoy-gateway.sh < "$$tmp" > "$$tmp.patched" || { rm -f "$$tmp" "$$tmp.patched"; exit 1; }; \
-	kubectl apply --server-side --force-conflicts -f "$$tmp.patched"; \
-	rc=$$?; rm -f "$$tmp" "$$tmp.patched"; exit $$rc
-	@kubectl wait --for=condition=Available deployment/envoy-gateway --namespace envoy-gateway-system --timeout=180s
-	@kubectl apply -f "$$MANIFESTS_DIR/envoy-gateway-gatewayclass.yaml"
-	@kubectl wait --for=condition=Accepted gatewayclass/hyperfleet --timeout=60s
-	@echo "OK: Envoy Gateway installed"
-
-.PHONY: uninstall-envoy-gateway
-uninstall-envoy-gateway: check-kubectl ## Uninstall Envoy Gateway, its GatewayClass and namespace; deletes the CRDs, and with them every Gateway, route and policy, so uninstall the gateway release first
-	@echo "Uninstalling Envoy Gateway $$ENVOY_GATEWAY_VERSION..."
-	@kubectl delete -f "$$MANIFESTS_DIR/envoy-gateway-gatewayclass.yaml" --ignore-not-found
-	@tmp=$$(mktemp) && \
-	$(call fetch_manifest,$$ENVOY_GATEWAY_MANIFEST,Envoy Gateway manifest); \
-	actual=$$( (command -v sha256sum >/dev/null 2>&1 && sha256sum "$$tmp" || shasum -a 256 "$$tmp") | cut -d' ' -f1 ); \
-	if [ "$$actual" != "$$ENVOY_GATEWAY_MANIFEST_SHA256" ]; then \
-		echo "ERROR: Envoy Gateway manifest checksum mismatch (expected $$ENVOY_GATEWAY_MANIFEST_SHA256, got $$actual)"; rm -f "$$tmp"; exit 1; \
-	fi; \
-	kubectl delete -f "$$tmp" --ignore-not-found; \
+	kubectl apply --server-side --force-conflicts -f "$$tmp"; \
 	rc=$$?; rm -f "$$tmp"; exit $$rc
-	@kubectl delete -f "$$MANIFESTS_DIR/envoy-gateway-rbac.yaml" --ignore-not-found
-	@echo "OK: Envoy Gateway uninstalled"
+	@echo "OK: Gateway API CRDs installed"
 
-.PHONY: install-authorino-operator
-install-authorino-operator: check-kubectl ## Install the Authorino operator (pinned, cluster-wide) - prerequisite for gateway ext_authz
-	@echo "Installing Authorino operator $(AUTHORINO_OPERATOR_VERSION)..."
-	@tmp=$$(mktemp) && \
-	$(call fetch_manifest,$(AUTHORINO_OPERATOR_MANIFEST),Authorino operator manifest); \
-	actual=$$( (command -v sha256sum >/dev/null 2>&1 && sha256sum "$$tmp" || shasum -a 256 "$$tmp") | cut -d' ' -f1 ); \
-	if [ "$$actual" != "$(AUTHORINO_OPERATOR_MANIFEST_SHA256)" ]; then \
-		echo "ERROR: Authorino operator manifest checksum mismatch (expected $(AUTHORINO_OPERATOR_MANIFEST_SHA256), got $$actual)"; rm -f "$$tmp"; exit 1; \
-	fi; \
-	kubectl apply -f "$$tmp"; \
-	rc=$$?; rm -f "$$tmp"; exit $$rc
-	@echo "Waiting for the Authorino operator to be Available..."
-	@kubectl wait --for=condition=Available deployment/authorino-operator --namespace $(AUTHORINO_OPERATOR_NAMESPACE) --timeout=180s
-	@echo "OK: Authorino operator installed"
+.PHONY: install-istio
+install-istio: check-kubectl install-gateway-api-crds ## Install Istio (Sail operator + Istio CR, gateway-only, no sidecar injection) - the Gateway API provider
+	@echo "Installing Sail operator $(SAIL_OPERATOR_VERSION) and Istio $(ISTIO_VERSION)..."
+	@helm repo add sail-operator https://istio-ecosystem.github.io/sail-operator >/dev/null 2>&1 || true
+	@helm repo update sail-operator >/dev/null
+	@helm upgrade --install sail-operator sail-operator/sail-operator --version $(SAIL_OPERATOR_VERSION) \
+		--namespace $(SAIL_OPERATOR_NAMESPACE) --create-namespace --wait --timeout 5m
+	@kubectl create namespace $(ISTIO_NAMESPACE) --dry-run=client -o yaml | kubectl apply -f -
+	@sed -e "s|__ISTIO_VERSION__|$(ISTIO_VERSION)|" -e "s|__ISTIO_NAMESPACE__|$(ISTIO_NAMESPACE)|" "$$MANIFESTS_DIR/istio.yaml" | kubectl apply -f -
+	@kubectl wait --for=condition=Ready istio/default --timeout=300s
+	@kubectl wait --for=condition=Accepted gatewayclass/istio --timeout=120s
+	@echo "OK: Istio installed"
 
-.PHONY: uninstall-authorino-operator
-uninstall-authorino-operator: check-kubectl ## Uninstall the Authorino operator
-	@echo "Uninstalling Authorino operator $(AUTHORINO_OPERATOR_VERSION)..."
-	@tmp=$$(mktemp) && \
-	$(call fetch_manifest,$(AUTHORINO_OPERATOR_MANIFEST),Authorino operator manifest); \
-	actual=$$( (command -v sha256sum >/dev/null 2>&1 && sha256sum "$$tmp" || shasum -a 256 "$$tmp") | cut -d' ' -f1 ); \
-	if [ "$$actual" != "$(AUTHORINO_OPERATOR_MANIFEST_SHA256)" ]; then \
-		echo "ERROR: Authorino operator manifest checksum mismatch (expected $(AUTHORINO_OPERATOR_MANIFEST_SHA256), got $$actual)"; rm -f "$$tmp"; exit 1; \
-	fi; \
-	kubectl delete -f "$$tmp" --ignore-not-found; \
-	rc=$$?; rm -f "$$tmp"; exit $$rc
-	@echo "OK: Authorino operator uninstalled"
+.PHONY: uninstall-istio
+uninstall-istio: check-kubectl ## Uninstall Istio and the Sail operator; uninstall the gateway releases first
+	-@kubectl delete istio default --ignore-not-found --wait=true --timeout=180s
+	-@helm uninstall sail-operator --namespace $(SAIL_OPERATOR_NAMESPACE) --wait
+	-@kubectl get crd -o name | grep -E '\.(istio\.io|sailoperator\.io)$$' | xargs -r kubectl delete
+	-@kubectl delete namespace $(ISTIO_NAMESPACE) $(SAIL_OPERATOR_NAMESPACE) --ignore-not-found
+	@echo "OK: Istio uninstalled"
+
+.PHONY: install-monitoring-crds
+install-monitoring-crds: check-kubectl ## Install the ServiceMonitor and PodMonitor CRDs if absent (the Kuadrant operator needs them)
+	@for c in servicemonitors podmonitors; do \
+		if kubectl get crd $$c.monitoring.coreos.com >/dev/null 2>&1; then echo "OK: $$c CRD present"; continue; fi; \
+		kubectl apply --server-side -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/$(PROMETHEUS_OPERATOR_CRD_VERSION)/example/prometheus-operator-crd/monitoring.coreos.com_$$c.yaml || exit 1; \
+	done
+
+.PHONY: install-kuadrant
+install-kuadrant: check-kubectl install-istio install-monitoring-crds ## Install the Kuadrant operator (RHCL upstream) with Authorino and Limitador, and the Kuadrant CR
+	@echo "Installing Kuadrant operator $(KUADRANT_OPERATOR_VERSION)..."
+	@helm repo add kuadrant https://kuadrant.io/helm-charts >/dev/null 2>&1 || true
+	@helm repo update kuadrant >/dev/null
+	@# The operator relabels its CRDs after install, so a helm upgrade of the same
+	@# version conflicts on field ownership: install once, upgrade only on a bump.
+	@if helm list -n $(KUADRANT_NAMESPACE) --filter '^kuadrant-operator$$' -o json | grep -q '"app_version":"$(KUADRANT_OPERATOR_VERSION)"'; then \
+		echo "OK: kuadrant-operator $(KUADRANT_OPERATOR_VERSION) already installed"; \
+	else \
+		helm upgrade --install kuadrant-operator kuadrant/kuadrant-operator --version $(KUADRANT_OPERATOR_VERSION) \
+			--namespace $(KUADRANT_NAMESPACE) --create-namespace --wait --timeout 5m || exit 1; \
+	fi
+	@# The Authorino is created before the Kuadrant CR so its non-TLS fields are
+	@# ours: Kuadrant only server-side-applies the TLS fields of an existing one.
+	@sed -e "s|__KUADRANT_NAMESPACE__|$(KUADRANT_NAMESPACE)|" -e "s|__CERT_MANAGER_NAMESPACE__|$(CERT_MANAGER_NAMESPACE)|" "$$MANIFESTS_DIR/kuadrant-pki.yaml" | kubectl apply -f -
+	@kubectl wait --for=condition=Ready certificate/authorino-oidc-server-cert --namespace $(KUADRANT_NAMESPACE) --timeout=120s
+	@sed -e "s|__KUADRANT_NAMESPACE__|$(KUADRANT_NAMESPACE)|" "$$MANIFESTS_DIR/kuadrant.yaml" | kubectl apply -f -
+	@kubectl wait --for=condition=Ready kuadrant/kuadrant --namespace $(KUADRANT_NAMESPACE) --timeout=300s
+	@kubectl wait --for=condition=Ready authorino/authorino --namespace $(KUADRANT_NAMESPACE) --timeout=300s
+	@echo "OK: Kuadrant installed"
+
+.PHONY: uninstall-kuadrant
+uninstall-kuadrant: check-kubectl ## Uninstall Kuadrant (Authorino, Limitador, operators); uninstall the gateway releases first
+	-@kubectl delete kuadrant kuadrant --namespace $(KUADRANT_NAMESPACE) --ignore-not-found --wait=true --timeout=180s
+	-@kubectl delete authorino authorino --namespace $(KUADRANT_NAMESPACE) --ignore-not-found
+	-@sed -e "s|__KUADRANT_NAMESPACE__|$(KUADRANT_NAMESPACE)|" -e "s|__CERT_MANAGER_NAMESPACE__|$(CERT_MANAGER_NAMESPACE)|" "$$MANIFESTS_DIR/kuadrant-pki.yaml" | kubectl delete --ignore-not-found -f -
+	-@kubectl delete secret hyperfleet-internal-ca --namespace $(CERT_MANAGER_NAMESPACE) --ignore-not-found
+	-@helm uninstall kuadrant-operator --namespace $(KUADRANT_NAMESPACE) --wait
+	-@kubectl get crd -o name | grep -E 'kuadrant\.io$$' | xargs -r kubectl delete
+	-@kubectl delete namespace $(KUADRANT_NAMESPACE) --ignore-not-found
+	@echo "OK: Kuadrant uninstalled"
 
 .PHONY: mint-human-token
 mint-human-token: ## Mint a test-only mock human JWT
@@ -456,15 +460,15 @@ install-repos: check-helmfile-env ## Add all hyperfleet helm repos
 	$(call add-helm-repo,adapter,ADAPTER_CHART_REF)
 
 .PHONY: install-hyperfleet
-install-hyperfleet: validate-helmfile-config check-hyperfleet-namespace install-authorino-operator install-cert-manager install-envoy-gateway ## Install all HyperFleet components with mandatory request-path TLS
+install-hyperfleet: validate-helmfile-config check-hyperfleet-namespace install-cert-manager install-kuadrant ## Install all HyperFleet components with mandatory request-path TLS
 	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) apply
 
 .PHONY: install-gateway
-install-gateway: validate-helmfile-config check-hyperfleet-namespace install-authorino-operator install-cert-manager install-envoy-gateway ## Install or update HyperFleet gateway, Authorino, and AuthConfig only
+install-gateway: validate-helmfile-config check-hyperfleet-namespace install-cert-manager install-kuadrant ## Install or update HyperFleet gateway, Authorino, and AuthConfig only
 	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=gateway apply --include-needs
 
 .PHONY: switch-tenant-model
-switch-tenant-model: validate-helmfile-config install-authorino-operator ## Switch the active tenant model
+switch-tenant-model: validate-helmfile-config install-kuadrant ## Switch the active tenant model
 	@case "$(TENANT_MODEL)" in \
 		onprem|oracle) ;; \
 		*) echo "ERROR: TENANT_MODEL='$(TENANT_MODEL)' must be 'onprem' or 'oracle'"; exit 1 ;; \
@@ -932,8 +936,8 @@ lint-shellcheck: ## Validate shell scripts with shellcheck
 		echo "WARN: shellcheck not installed, skipping"; \
 	fi
 .PHONY: validate-authorino
-validate-authorino: check-helm check-helmfile ## Validate internal TLS, the gateway templates and the tenant models
-	@./scripts/validate-authorino.sh
+validate-authorino: check-helm check-helmfile ## Validate the Kuadrant gateway templates (both gateways, e2e environments)
+	@EXTENSION=envoyfilter ./scripts/validate-gateway.sh
 
 .PHONY: validate-network-policies
 validate-network-policies: check-helm ## Validate network-policies Helm chart rendering

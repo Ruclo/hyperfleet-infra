@@ -1,7 +1,16 @@
+{{- $retry := .Values.traffic.retry.triggers }}
+{{- $codes := list }}
+{{- if has "gateway-error" $retry }}{{ $codes = list 502 503 504 }}{{ end }}
+{{- $dropAuthorization := ne .Values.authorino.wristbandHeader "authorization" }}
 # Routes everything on the authenticated listeners to the upstream. The
-# safe-to-repeat methods get their own named rule so the BackendTrafficPolicy can
-# retry only them; every other method (POST, PATCH) falls through to the "default"
-# rule, which is never retried. See traffic.retry in values.yaml.
+# safe-to-repeat methods get their own named rule so only they are retried;
+# every other method (POST, PATCH) falls through to the "default" rule, which is
+# never retried. Every rule gets the 45s request timeout.
+#
+# The hostnames are the gateway Service's names (plus authorino.hosts): with
+# Kuadrant the AuthConfig no longer matches the request authority, so the route
+# does, and an unknown authority (an unregistered Desire Store partition) gets
+# no route instead of the gateway's policy.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -16,6 +25,15 @@ spec:
       name: {{ include "hyperfleet-gateway.gatewayName" $ }}
       sectionName: {{ . }}
     {{- end }}
+  hostnames:
+    - {{ include "hyperfleet-gateway.serviceName" . | quote }}
+    - {{ printf "%s.%s" (include "hyperfleet-gateway.serviceName" .) .Release.Namespace | quote }}
+    - {{ printf "%s.%s.svc" (include "hyperfleet-gateway.serviceName" .) .Release.Namespace | quote }}
+    - {{ printf "%s.%s.svc.cluster.local" (include "hyperfleet-gateway.serviceName" .) .Release.Namespace | quote }}
+    - "localhost"
+    {{- range .Values.authorino.hosts }}
+    - {{ . | quote }}
+    {{- end }}
   rules:
     - name: idempotent
       matches:
@@ -28,6 +46,25 @@ spec:
       backendRefs:
         - name: {{ $.Values.upstream.host }}
           port: {{ $.Values.upstream.port }}
+      {{- if $dropAuthorization }}
+      # The wristband travels in its own header: the caller's credential stops here.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: ["authorization"]
+      {{- end }}
+      timeouts:
+        request: 45s
+      {{- if $retry }}
+      # Gateway API retry has no per-try timeout and no trigger list: Istio
+      # retries connect-failure, refused-stream, unavailable and cancelled, plus
+      # these status codes.
+      retry:
+        attempts: 3
+        {{- with $codes }}
+        codes: {{ toJson . }}
+        {{- end }}
+      {{- end }}
     - name: default
       matches:
         - path:
@@ -36,3 +73,14 @@ spec:
       backendRefs:
         - name: {{ .Values.upstream.host }}
           port: {{ .Values.upstream.port }}
+      {{- if $dropAuthorization }}
+      # The wristband travels in its own header: the caller's credential stops here.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: ["authorization"]
+      {{- end }}
+      timeouts:
+        request: 45s
+      # No retry: Gateway API cannot set attempts: 0, so manifests/istio.yaml
+      # turns Istio's default retry policy off and only the rule above retries.

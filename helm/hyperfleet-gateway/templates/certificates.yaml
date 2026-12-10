@@ -1,5 +1,3 @@
-{{- $authorinoAuthorizationServiceName := printf "%s-authorino-authorization" (include "hyperfleet-gateway.authorinoName" .) -}}
-{{- $authorinoOIDCServiceName := printf "%s-authorino-oidc" (include "hyperfleet-gateway.authorinoName" .) -}}
 {{- $rootSelfSignedIssuerName := printf "%s-selfsigned" (include "hyperfleet-gateway.fullname" .) -}}
 {{- $rootCAIssuerName := printf "%s-ca" (include "hyperfleet-gateway.fullname" .) -}}
 {{- $rootCACertificateName := $rootCAIssuerName -}}
@@ -53,48 +51,6 @@ metadata:
 spec:
   ca:
     secretName: {{ $rootCASecretName }}
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: {{ $authorinoAuthorizationServiceName }}
-  labels:
-    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
-spec:
-  secretName: {{ include "hyperfleet-gateway.authorinoAuthorizationTLSSecretName" . }}
-  privateKey:
-    # HYPERFLEET-1523: this pre-existing leaf-key rotation policy is outside
-    # this PR. Do not change rotation behaviour until the spike decides it.
-    rotationPolicy: Always
-  issuerRef:
-    name: {{ $rootCAIssuerName }}
-    kind: Issuer
-    group: cert-manager.io
-  dnsNames:
-    - {{ $authorinoAuthorizationServiceName }}
-    - {{ printf "%s.%s.svc" $authorinoAuthorizationServiceName .Release.Namespace }}
-    - {{ printf "%s.%s.svc.cluster.local" $authorinoAuthorizationServiceName .Release.Namespace }}
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: {{ $authorinoOIDCServiceName }}
-  labels:
-    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
-spec:
-  secretName: {{ include "hyperfleet-gateway.authorinoOIDCTLSSecretName" . }}
-  privateKey:
-    # HYPERFLEET-1523: this pre-existing leaf-key rotation policy is outside
-    # this PR. Do not change rotation behaviour until the spike decides it.
-    rotationPolicy: Always
-  issuerRef:
-    name: {{ $rootCAIssuerName }}
-    kind: Issuer
-    group: cert-manager.io
-  dnsNames:
-    - {{ $authorinoOIDCServiceName }}
-    - {{ printf "%s.%s.svc" $authorinoOIDCServiceName .Release.Namespace }}
-    - {{ printf "%s.%s.svc.cluster.local" $authorinoOIDCServiceName .Release.Namespace }}
 {{- if .Values.upstream.tls }}
 ---
 apiVersion: cert-manager.io/v1
@@ -117,4 +73,22 @@ spec:
     - {{ .Values.upstream.host }}
     - {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
     - {{ printf "%s.%s.svc.cluster.local" .Values.upstream.host .Release.Namespace }}
+---
+# Carries the internal CA (as ca.crt) for the upstream DestinationRule; its own
+# key is a throwaway leaf, so the CA key never reaches the proxy.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "upstream-trust") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "upstream-trust") }}
+  commonName: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "upstream-trust") }}
+  issuerRef:
+    name: {{ $rootCAIssuerName }}
+    kind: Issuer
+    group: cert-manager.io
+  dnsNames:
+    - {{ printf "%s.%s.svc" (include "hyperfleet-gateway.serviceName" .) .Release.Namespace }}
 {{- end }}
